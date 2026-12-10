@@ -99,6 +99,15 @@ fi
 kargs=(--karg=rw --karg=splash \
     --karg=plymouth.ignore-serial-consoles --karg=quiet --karg=loglevel=0 \
     --karg=systemd.firstboot=no)
+if [[ "${EIB_IMAGE_SDBOOT}" = "true" ]]; then
+  # The ESP and root partitions are created with all-zero PARTUUIDs, so on first
+  # boot systemd-gpt-auto-generator can't match the ESP against the
+  # LoaderDevicePartUUID set by sd-boot and doesn't discover the root partition.
+  # Point at the root filesystem explicitly (see mke2fs -L ostree below). Other
+  # bootloaders are left alone: u-boot already sets root= in boot.src, and GRUB
+  # live/dual-boot images locate their rootfs differently.
+  kargs+=(--karg=root=LABEL=ostree)
+fi
 if [[ "${EIB_IMAGE_REPART}" != "true" ]]; then
   # The initramfs is shared by all products and runs systemd-repart on boot to
   # assign partition UUIDs and grow the root partition. Mask it for images that
