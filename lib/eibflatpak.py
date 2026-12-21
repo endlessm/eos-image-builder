@@ -21,6 +21,7 @@
 import base64
 import codecs
 from collections import namedtuple, OrderedDict
+from collections.abc import Mapping
 from configparser import ConfigParser
 from contextlib import contextmanager
 import eib
@@ -115,6 +116,46 @@ class FlatpakFullRef(namedtuple('FlatpakFullRef', (
         return 'Extra Data' in self.metadata
 
 
+class LazyFullRefs(Mapping):
+    """Mapping of ref string to FlatpakFullRef, built on first access
+
+    Listing a remote's refs is a single cheap call, but building a
+    FlatpakFullRef needs several more per-ref calls (size, metadata and
+    related refs). Large remotes such as flathub have thousands of refs,
+    so doing that for all of them takes tens of minutes, while only a
+    few refs are ever used. Keep the cheap RemoteRefs and only build the
+    FlatpakFullRef for a ref when it is looked up.
+    """
+
+    def __init__(self, build):
+        self._build = build
+        self._remote_refs = {}
+        self._full_refs = {}
+
+    def add(self, ref, remote_ref):
+        self._remote_refs[ref] = remote_ref
+
+    def __getitem__(self, ref):
+        try:
+            return self._full_refs[ref]
+        except KeyError:
+            pass
+        # Raises KeyError for unknown refs
+        remote_ref = self._remote_refs[ref]
+        full_ref = self._build(ref, remote_ref)
+        self._full_refs[ref] = full_ref
+        return full_ref
+
+    def __iter__(self):
+        return iter(self._remote_refs)
+
+    def __len__(self):
+        return len(self._remote_refs)
+
+    def __contains__(self, ref):
+        return ref in self._remote_refs
+
+
 class FlatpakRemote(object):
     """Configuration for Flatpak remote
 
@@ -192,7 +233,7 @@ class FlatpakRemote(object):
             self.deploy_url = self.url
 
         # Calculated values
-        self.refs = {}
+        self.refs = LazyFullRefs(self._build_full_ref)
 
     def _get_repo_config(self):
         """Download and parse the repo config file"""
@@ -360,8 +401,9 @@ class FlatpakRemote(object):
     def enumerate(self):
         """Populate refs from remote data
 
-        Fetch the remote's data and create a FlatpakRef for each Flatpak
-        app or runtime found.
+        Fetch the list of the remote's refs. The FlatpakFullRef for each
+        Flatpak app or runtime found is built lazily when it's first
+        used, see LazyFullRefs.
         """
         logger.info('Fetching refs for %s', self.name)
         all_remote_refs = eib.retry(
@@ -370,7 +412,15 @@ class FlatpakRemote(object):
             # Get the full ostree ref
             ref = remote_ref.format_ref()
             logger.debug('Found %s ref %s', self.name, ref)
+            self.refs.add(ref, remote_ref)
 
+    def _build_full_ref(self, ref, remote_ref):
+        """Create the FlatpakFullRef for a ref found by enumerate()"""
+        logger.debug('Getting details for %s ref %s', self.name, ref)
+
+        # Set languages since subpaths get calculated when calling
+        # installation.list_remote_related_refs_sync().
+        with self.manager.tmp_xa_config():
             # Get the installed and download size
             _, download_size, installed_size = eib.retry(
                 self.installation.fetch_remote_size_sync, self.name,
@@ -404,13 +454,12 @@ class FlatpakRemote(object):
                 self.installation.list_remote_related_refs_sync,
                 self.name, ref)
 
-            # Create FlatpakFullRef
-            self.refs[ref] = FlatpakFullRef(remote=self,
-                                            remote_ref=remote_ref,
-                                            installed_size=installed_size,
-                                            download_size=download_size,
-                                            metadata=metadata,
-                                            related=related)
+        return FlatpakFullRef(remote=self,
+                              remote_ref=remote_ref,
+                              installed_size=installed_size,
+                              download_size=download_size,
+                              metadata=metadata,
+                              related=related)
 
     def check_excluded(self, name):
         logger.debug(
@@ -511,6 +560,7 @@ class FlatpakManager(object):
         self.is_cache_repo = is_cache_repo
 
         self.install_refs = None
+        self._xa_config_depth = 0
 
         # Get architecture from generic flatpak section, falling back to
         # default arch for host. The config default is an empty string,
@@ -675,23 +725,31 @@ class FlatpakManager(object):
 
     @contextmanager
     def tmp_xa_config(self):
-        """Temporary xa namespaced repo configuration"""
+        """Temporary xa namespaced repo configuration
+
+        This can be nested, the configuration is only set by the
+        outermost use and removed when it exits.
+        """
+        self._xa_config_depth += 1
         try:
-            # Configure the extra languages for pull or install.
-            self._set_extra_languages()
-            self._set_masked()
+            if self._xa_config_depth == 1:
+                # Configure the extra languages for pull or install.
+                self._set_extra_languages()
+                self._set_masked()
             yield
         finally:
-            if self.is_cache_repo or not self.set_extra_languages:
-                # Don't leave the languages hanging around for the next build
-                # or set in the image, respectively
-                self._remove_languages()
-            self._remove_masked()
+            self._xa_config_depth -= 1
+            if self._xa_config_depth == 0:
+                if self.is_cache_repo or not self.set_extra_languages:
+                    # Don't leave the languages hanging around for the
+                    # next build or set in the image, respectively
+                    self._remove_languages()
+                self._remove_masked()
 
     def enumerate_remotes(self):
         """Enumerate all configured remotes"""
-        # Set languages since subpaths get calculated when calling
-        # installation.list_remote_related_refs_sync().
+        # The masked refs and languages affect the listed refs, so set
+        # them here too.
         with self.tmp_xa_config():
             for remote in self.remotes.values():
                 remote.enumerate()
