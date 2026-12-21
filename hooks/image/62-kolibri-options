@@ -14,6 +14,10 @@ OPTIONS_FILE_PATH = Path(KOLIBRI_HOME, "options.ini")
 EIB_KOLIBRI_REGULAR_USERS_CAN_MANAGE_CONTENT = os.environ.get(
     "EIB_KOLIBRI_REGULAR_USERS_CAN_MANAGE_CONTENT"
 )
+EIB_KOLIBRI_AUTOMATIC_PROVISION = os.environ.get("EIB_KOLIBRI_AUTOMATIC_PROVISION")
+
+# Where 62-kolibri-automatic-provision's file is at runtime.
+AUTOMATIC_PROVISION_FILE = "/var/lib/kolibri/data/automatic_provision.json"
 
 config = configparser.ConfigParser()
 
@@ -27,6 +31,14 @@ if EIB_KOLIBRI_REGULAR_USERS_CAN_MANAGE_CONTENT == "true":
     except configparser.DuplicateSectionError:
         pass
     config.set("DesktopAuth", "REGULAR_USERS_CAN_MANAGE_CONTENT", "True")
+
+# Kolibri only reads the automatic provisioning file if told where it is.
+if EIB_KOLIBRI_AUTOMATIC_PROVISION == "true":
+    try:
+        config.add_section("Paths")
+    except configparser.DuplicateSectionError:
+        pass
+    config.set("Paths", "AUTOMATIC_PROVISION_FILE", AUTOMATIC_PROVISION_FILE)
 
 config_count = functools.reduce(
     lambda total, section: total + len(section), config.values(), 0
