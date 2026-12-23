@@ -96,7 +96,12 @@ create_iso() {
   # Generate the ISO image. It is UEFI-only: there is no legacy BIOS
   # (El Torito i386-pc / GRUB hybrid MBR) boot support. The ESP is both the El
   # Torito EFI boot image (optical media, VMs) and an appended partition of
-  # type 0xef (USB sticks), so the MBR only needs a protective partition table.
+  # type 0xef (USB sticks).
+  #
+  # Don't use --protective-msdos-label: it starts partition 1 at sector 1, so
+  # the partition would not contain the ISO9660 filesystem. Without it,
+  # partition 1 starts at sector 0, and on a flashed USB disk /dev/sdX1 holds
+  # the filesystem, which eos-installer and eos-live-storage-setup rely on.
 
   xorriso -as mkisofs \
           -o "${iso}" \
@@ -106,7 +111,7 @@ create_iso() {
           -eltorito-platform efi \
           -e --interval:appended_partition_2:all:: \
           -no-emul-boot \
-          --protective-msdos-label \
+          --mbr-force-bootable \
           -append_partition 2 0xef "${DIR_ESP}/efi.img" \
           -iso-level 3 \
           -joliet -joliet-long \
